@@ -1027,7 +1027,7 @@ public class IcebergPageSourceProvider
                     memoryContext,
                     options,
                     exception -> handleException(dataSourceId, exception),
-                    Optional.empty(),
+                    Optional.of(parquetPredicate),
                     Optional.empty(),
                     Optional.empty());
 
