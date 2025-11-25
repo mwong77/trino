@@ -70,9 +70,11 @@ import java.io.IOException;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.PrimitiveIterator;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.ObjLongConsumer;
@@ -151,6 +153,7 @@ public class ParquetReader
     private int currentPageId;
 
     private long columnIndexRowsFiltered = -1;
+    private PrimitiveIterator.OfLong currentGroupFilteredRowPositionIterator;
     private final Optional<FileDecryptionContext> decryptionContext;
 
     public ParquetReader(
@@ -253,6 +256,7 @@ public class ParquetReader
         // Release memory usage from column readers
         columnReaders.clear();
         currentRowGroupMemoryContext.close();
+        currentGroupFilteredRowPositionIterator = null;
 
         for (ChunkedInputStream chunkedInputStream : chunkReaders.values()) {
             chunkedInputStream.close();
@@ -349,7 +353,12 @@ public class ParquetReader
             Block block = blocks[channel];
             if (block == null) {
                 if (channel == rowNumberColumnIndex) {
-                    block = selectedPositions.createRowNumberBlock(lastBatchStartRow());
+                    if (currentGroupFilteredRowPositionIterator == null) {
+                        block = selectedPositions.createRowNumberBlock(lastBatchStartRow());
+                    }
+                    else {
+                        block = selectedPositions.createRowNumberBlock(firstRowIndexInGroup, currentGroupFilteredRowPositionIterator);
+                    }
                 }
                 else {
                     try {
@@ -416,8 +425,16 @@ public class ParquetReader
         {
             long[] rowNumbers = new long[positionCount];
             for (int i = 0; i < positionCount; i++) {
-                int position = positions == null ? i : positions[i];
-                rowNumbers[i] = startRowNumber + position;
+                rowNumbers[i] = startRowNumber + i;
+            }
+            return new LongArrayBlock(positionCount, Optional.empty(), rowNumbers);
+        }
+
+        public Block createRowNumberBlock(long startRowNumber, Iterator<Long> rowNumberIterator)
+        {
+            long[] rowNumbers = new long[positionCount];
+            for (int i = 0; i < positionCount; i++) {
+                rowNumbers[i] = startRowNumber + rowNumberIterator.next();
             }
             return new LongArrayBlock(positionCount, Optional.empty(), rowNumbers);
         }
@@ -470,6 +487,7 @@ public class ParquetReader
         currentRowGroupMemoryContext.close();
         currentRowGroupMemoryContext = memoryContext.newAggregatedMemoryContext();
         freeCurrentRowGroupBuffers();
+        currentGroupFilteredRowPositionIterator = null;
 
         if (currentRowGroup >= 0 && rowGroupStatisticsValidation.isPresent()) {
             StatisticsValidation statisticsValidation = rowGroupStatisticsValidation.get();
@@ -496,6 +514,7 @@ public class ParquetReader
                 return advanceToNextRowGroup();
             }
             currentGroupRowCount = rowCount;
+            currentGroupFilteredRowPositionIterator = currentGroupRowRanges.getParquetRowRanges().iterator();
         }
         nextRowInGroup = 0L;
         initializeColumnReaders();
